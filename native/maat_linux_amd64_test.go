@@ -129,3 +129,28 @@ func TestNativeListenersStopAtFirstEOF(t *testing.T) {
 		t.Fatalf("after Ctrl-D: output %q, error %v; want silent success", out, err)
 	}
 }
+
+func TestNativeRejectsInvalidPoems(t *testing.T) {
+	compiler := buildCompiler(t)
+	for _, tc := range []struct{ name, source string }{
+		{"missing declaration", listeningVerses},
+		{"empty cartouche", strings.Replace(listeningVerses, "𓍹𓂀𓍺", "𓍹𓍺", 1) + declaration},
+		{"unspoken call", strings.Replace(listeningVerses, "𓍹𓂀𓍺", "𓍹𓀀𓍺", 1) + declaration},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, wantErr := maat.Compile(tc.source)
+			if wantErr == nil {
+				t.Fatal("Go accepted the invalid poem")
+			}
+			position, _, _ := strings.Cut(wantErr.Error(), " ")
+			var stderr bytes.Buffer
+			cmd := exec.Command(compiler)
+			cmd.Stdin = strings.NewReader(tc.source)
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() <= 0 || len(out) != 0 || !strings.HasPrefix(stderr.String(), position+" ") {
+				t.Fatalf("want rejection at %s with empty stdout; got %v, %d bytes on stdout, stderr %q", position, err, len(out), stderr.String())
+			}
+		})
+	}
+}
