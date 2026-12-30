@@ -7,6 +7,7 @@ Ma'at is implemented in Go and uses only the standard library.
 | Action | Command |
 |--------|---------|
 | Build | `go build -o dist/ ./cmd/maat` |
+| Build experimental Linux x86-64 compiler | `mkdir -p dist && sed 's/#.*//' native/maat.hex \| xxd -r -p > dist/maatc && chmod +x dist/maatc` |
 | Test | `go test ./...` |
 | Vet | `go vet ./...` |
 | Run benchmarks | `go test ./internal/maat -run '^$' -bench . -benchmem` |

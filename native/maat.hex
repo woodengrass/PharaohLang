@@ -1,0 +1,1321 @@
+# Ma'at for Linux x86-64. Each line before # is literal file data.
+# :label names the next byte; @n is a signed displacement from the end
+# of the instruction, =n a file offset, $n and %n addresses relative to
+# 400000 and 60000000 hex respectively. n is the width in bytes.
+# All offsets in comments are hexadecimal. See README.md for the records.
+
+7f454c46 02010100 00000000 00000000 # ELF64, little endian
+0200 3e00 01000000                  # executable, AMD64, version 1
+2809400000000000                   # entry $8compiler
+4000000000000000 0000000000000000  # program headers at 40, no sections
+00000000 4000 3800 0200 0000 0000 0000
+01000000 05000000 0000000000000000 # PT_LOAD RX, offset 0
+0000400000000000 0000400000000000
+c310000000000000                   # filesz =8end
+c310000000000000                   # memsz =8end
+0010000000000000
+00000000 06000000                  # PT_NULL; becomes PT_LOAD RW in poem
+2809000000000000                   # offset =8compiler
+2809006000000000                   # vaddr %8compiler
+2809006000000000                   # paddr %8compiler
+0000000000000000 0000000000000000  # patched to size of poem data
+0010000000000000
+
+# :init  Both entry points. rbp = zeroed globals, r15 = root record.
+5a              # pop return address into rdx
+4881ec 00040000 # sub rsp,400
+4889e5          # mov rbp,rsp
+4889e7          # mov rdi,rsp
+b9 80000000     # mov ecx,80
+31c0            # xor eax,eax
+f348ab          # rep stosq
+31ff            # xor edi,edi
+b8 0c000000     # mov eax,12 (brk)
+0f05            # syscall
+48894500        # mov [rbp],rax (heap cursor)
+48894508        # mov [rbp+8],rax (committed end)
+41bf 28090060   # mov r15d,roots %4compiler
+ffe2            # jmp rdx
+
+# :grow  Bump heap by rdi; return old cursor in rax. Preserve rdi, rsi, r8-r10.
+488b4500        # mov rax,[rbp]
+488d1438        # lea rdx,[rax+rdi]
+483b5508        # cmp rdx,[rbp+8]
+761d            # jbe @1fits
+57              # push rdi
+488dba 00000100 # lea rdi,[rdx+10000]
+b8 0c000000     # mov eax,12
+0f05            # syscall
+4839f8          # cmp rax,rdi
+5f              # pop rdi
+7517            # jne @1oom
+48894508        # mov [rbp+8],rax
+488b4500        # mov rax,[rbp]
+# :fits
+48895500        # mov [rbp],rdx
+c3              # ret
+# :ioerr
+be 56014000     # mov esi,message $4iotext
+6a0a 5a         # push 10; pop rdx
+eb12            # jmp @1fatal
+# :oom
+be 60014000     # mov esi,message $4memtext
+6a0e 5a         # push 14; pop rdx
+eb08            # jmp @1fatal
+# :badinput
+be 6e014000     # mov esi,message $4numtext
+6a0f 5a         # push 15; pop rdx
+# :fatal
+6a02 5f         # push 2; pop rdi (stderr)
+6a01 58         # push 1; pop rax (write)
+0f05            # syscall
+6a01 5f         # push 1; pop rdi (failure)
+eb02            # jmp @1exit
+# :ok
+31ff            # xor edi,edi
+# :exit
+6a3c 58         # push 60; pop rax (exit)
+0f05            # syscall
+# :write  Write all rdx bytes at rsi, including short writes.
+6a01 5f         # push 1; pop rdi
+# :more
+89f8            # mov eax,edi
+0f05            # syscall
+4885c0          # test rax,rax
+7ec4            # jle @1ioerr
+4801c6          # add rsi,rax
+4829c2          # sub rdx,rax
+75ef            # jnz @1more
+c3              # ret
+# :iotext
+492f4f206572726f720a # I/O error
+# :memtext
+6f7574206f66206d656d6f72790a # out of memory
+# :numtext
+696e76616c6964206e756d6265720a # invalid number
+# :space
+20
+# :lf
+0a
+
+# :alloc  Recycle runtime objects by power-of-two size. rdi = payload
+# including refcount. Header at -8 points into the free-list array.
+57              # push rdi
+488d4707        # lea rax,[rdi+7] (bytes including header minus one)
+480fbdc8        # bsr rcx,rax
+4c8d9ccd 80000000 # lea r11,[rbp+rcx*8+80]
+498b03          # mov rax,[r11]
+4885c0          # test rax,rax
+7408            # jz @1fresh
+488b10          # mov rdx,[rax]
+498913          # mov [r11],rdx
+eb16            # jmp @1owned
+# :fresh
+4153            # push r11
+6a02 5f         # push 2; pop rdi
+48d3e7          # shl rdi,cl
+e8 34ffffff     # call @4grow
+415b            # pop r11
+4c8918          # mov [rax],r11
+4883c008        # add rax,8
+# :owned
+48c700 01000000 # mov qword [rax],1
+5f              # pop rdi
+c3              # ret
+# :drop  Release one reference to rdi (possibly null).
+4885ff          # test rdi,rdi
+7412            # jz @1dropped
+48ff0f          # dec qword [rdi]
+750d            # jnz @1dropped
+488b47f8        # mov rax,[rdi-8]
+488b10          # mov rdx,[rax]
+488917          # mov [rdi],rdx
+488938          # mov [rax],rdi
+# :dropped
+c3              # ret
+
+# :compare  Flags for rdi vs rsi. Numbers have count at +8, decimal
+# digits least significant first at +10. Zero has no digits.
+488b4f08        # mov rcx,[rdi+8]
+483b4e08        # cmp rcx,[rsi+8]
+750e            # jne @1compared
+e30c            # jrcxz @1compared
+# :cmpdigit
+8a440f0f        # mov al,[rdi+rcx+f]
+3a440e0f        # cmp al,[rsi+rcx+f]
+7502            # jne @1compared
+e1f4            # loope @1cmpdigit
+# :compared
+c3              # ret
+
+# :add  Return rdi + rsi + 1. :sub returns rdi - rsi - 1, rdi > rsi.
+4531d2          # xor r10d,r10d (add)
+eb06            # jmp @1arith
+# :sub
+41ba 01000000   # mov r10d,1 (subtract)
+# :arith
+4989f8          # mov r8,rdi
+488b7f08        # mov rdi,[rdi+8]
+483b7e08        # cmp rdi,[rsi+8]
+480f427e08      # cmovb rdi,[rsi+8]
+4883c711        # add rdi,11 (header + extra digit)
+e8 6bffffff     # call @4alloc
+4883ef11        # sub rdi,11
+31c9            # xor ecx,ecx
+6a01 5a         # push 1; pop rdx (initial carry/borrow)
+# :digitloop
+4839f9          # cmp rcx,rdi
+743e            # je @1lastdigit
+483b4e08        # cmp rcx,[rsi+8]
+7304            # jae @1noright
+02540e10        # add dl,[rsi+rcx+10]
+# :noright
+4585d2          # test r10d,r10d
+7402            # jz @1positive
+f6da            # neg dl
+# :positive
+493b4808        # cmp rcx,[r8+8]
+7305            # jae @1noleft
+4102540810      # add dl,[r8+rcx+10]
+# :noleft
+4531c9          # xor r9d,r9d
+80fa0a          # cmp dl,10
+720e            # jb @1store
+41ffc1          # inc r9d (carry/borrow)
+80ea0a          # sub dl,10
+4585d2          # test r10d,r10d
+7403            # jz @1store
+80c214          # add dl,20 (net +10 on borrow)
+# :store
+88540810        # mov [rax+rcx+10],dl
+4489ca          # mov edx,r9d
+48ffc1          # inc rcx
+ebbd            # jmp @1digitloop
+# :lastdigit
+88540810        # mov [rax+rcx+10],dl
+48ffc1          # inc rcx
+# :trim  Normalize rcx digits of rax.
+e30c            # jrcxz @1length
+807c080f00      # cmp byte [rax+rcx+f],0
+7505            # jne @1length
+48ffc9          # dec rcx
+ebf2            # jmp @1trim
+# :length
+48894808        # mov [rax+8],rcx
+c3              # ret
+
+# :signs  UTF-8 words, 9 per place, then hundred thousand, million, zero.
+f0938fba f0938fbb f0938fbc f0938fbd f0938fbe f0938fbf f0939080 f0939081 f0939082
+f0938e86 f0938e87 f0938e88 f0938e89 f0938e8a f0938e8b f0938e8c f0938e8d f0938e8e
+f0938da2 f0938da3 f0938da4 f0938da5 f0938da6 f0938da7 f0938da8 f0938da9 f0938daa
+f09386bc f09386bd f09386be f09386bf f0938780 f0938781 f0938782 f0938783 f0938784
+f09382ad f09382ae f09382af f09382b0 f09382b1 f09382b2 f09382b3 f09382b4 f09382b5
+f0938690 f09381a8 f09384a4
+# :lookup  ZF = found eax in signs; index = 47 - ecx.
+bf 7a024000     # mov edi,table $4signs
+6a30 59         # push 48; pop rcx
+f2af            # repne scasd
+c3              # ret
+
+# :numeral  Decode [rsi,rdx) into rdi; return null on noncanonical input.
+# Room for six digits per sign plus one group. Walk right to left so
+# each million sign advances the output by exactly six places.
+4989f8          # mov r8,rdi
+4989d1          # mov r9,rdx
+4889d1          # mov rcx,rdx
+4829f1          # sub rcx,rsi
+f6c103          # test cl,3
+0f85 9d000000   # jnz @4notnum
+4883f904        # cmp rcx,4
+7512            # jne @1groups
+813e f09384a4   # cmp dword [rsi],zero
+750a            # jne @1groups
+4c89c0          # mov rax,r8
+31c9            # xor ecx,ecx
+48894808        # mov [rax+8],rcx
+c3              # ret
+# :groups
+4d8d5010        # lea r10,[r8+10]
+# :group
+49c702 00000000 # mov qword [r10],0 (two spare bytes)
+4531db          # xor r11d,r11d (minimum place)
+# :eachsign
+4983e904        # sub r9,4
+418b01          # mov eax,[r9]
+e8 aeffffff     # call @4lookup
+7569            # jne @1notnum
+6a2f 58         # push 47; pop rax
+29c8            # sub eax,ecx
+83f82e          # cmp eax,46
+7440            # je @1million
+775d            # ja @1notnum (zero among others)
+83f82d          # cmp eax,45
+7418            # je @1hundred
+31d2            # xor edx,edx
+6a09 59         # push 9; pop rcx
+f7f1            # div ecx
+4439d8          # cmp eax,r11d
+724c            # jb @1notnum
+448d5801        # lea r11d,[rax+1]
+fec2            # inc dl
+41881402        # mov [r10+rax],dl
+eb0b            # jmp @1nextsign
+# :hundred
+41fe4205        # inc byte [r10+5]
+41807a0509      # cmp byte [r10+5],9
+7735            # ja @1notnum
+# :nextsign
+4939f1          # cmp r9,rsi
+75b9            # jne @1eachsign
+498d4010        # lea rax,[r8+10]
+4939c2          # cmp r10,rax
+7418            # je @1numdone
+49833a01        # cmp qword [r10],1 (explicit leading one)
+7421            # je @1notnum
+eb10            # jmp @1numdone
+# :million
+4983c206        # add r10,6
+4939f1          # cmp r9,rsi
+7595            # jne @1group
+49c702 01000000 # mov qword [r10],1 (implicit leading one)
+# :numdone
+498d4af6        # lea rcx,[r10-a] (end - header)
+4c29c1          # sub rcx,r8
+4c89c0          # mov rax,r8
+e9 70feffff     # jmp @4trim
+# :notnum
+31c0            # xor eax,eax
+c3              # ret
+
+# :getbyte  Buffered stdin. Return -1 at EOF.
+488b4518        # mov rax,[rbp+18]
+483b4520        # cmp rax,[rbp+20]
+752f            # jne @1buffered
+31c0            # xor eax,eax
+31ff            # xor edi,edi
+488db5 00030000 # lea rsi,[rbp+300]
+ba 00010000     # mov edx,256
+0f05            # syscall (read)
+4885c0          # test rax,rax
+0f88 f2fcffff   # js @4ioerr
+7504            # jnz @1refill
+83c8ff          # or eax,-1
+c3              # ret
+# :refill
+4801f0          # add rax,rsi
+48894520        # mov [rbp+20],rax
+4889f0          # mov rax,rsi
+48894518        # mov [rbp+18],rax
+# :buffered
+48ff4518        # inc qword [rbp+18]
+0fb600          # movzx eax,byte [rax]
+c3              # ret
+
+# :unit  Return one decimal digit or UTF-8 word, 0 for Unicode whitespace.
+e8 baffffff     # call @4getbyte
+83f8ff          # cmp eax,-1
+7414            # je @1unitret
+3c20            # cmp al,space
+7411            # je @1whitespace
+8d50f7          # lea edx,[rax-9]
+83fa04          # cmp edx,4
+7609            # jbe @1whitespace
+8d50d0          # lea edx,[rax-'0']
+83fa09          # cmp edx,9
+7704            # ja @1wide
+# :unitret
+c3              # ret
+# :whitespace
+31c0            # xor eax,eax
+c3              # ret
+# :wide
+4189c0          # mov r8d,eax (packed bytes)
+41b9 10000000   # mov r9d,16
+3cc2            # cmp al,c2
+7412            # je @1continuation
+4183c108        # add r9d,8
+3cf0            # cmp al,f0
+720a            # jb @1continuation
+0f85 adfcffff   # jne @4badinput
+4183c108        # add r9d,8
+# :continuation
+41ba 08000000   # mov r10d,8
+# :byteagain
+e8 73ffffff     # call @4getbyte
+8d5080          # lea edx,[rax-80]
+83fa3f          # cmp edx,3f
+0f87 92fcffff   # ja @4badinput
+4489d1          # mov ecx,r10d
+d3e0            # shl eax,cl
+4109c0          # or r8d,eax
+4183c208        # add r10d,8
+4539ca          # cmp r10d,r9d
+72de            # jb @1byteagain
+4489c0          # mov eax,r8d
+3cf0            # cmp al,f0
+74ae            # je @1unitret
+bf bc044000     # mov edi,white space table $4spaces
+6a13 59         # push 19; pop rcx
+f2af            # repne scasd
+74a3            # je @1whitespace
+e9 69fcffff     # jmp @4badinput
+# :spaces
+c2850000 c2a00000 e19a8000
+e2808000 e2808100 e2808200 e2808300 e2808400 e2808500
+e2808600 e2808700 e2808800 e2808900 e2808a00
+e280a800 e280a900 e280af00 e2819f00 e3808000
+
+# :hear  Buffer a single word, doubling capacity as needed. A null
+# return means there was no word; the caller checks eligibility first.
+53 4154 4155 4156 # save rbx,r12,r13,r14
+4531e4          # xor r12d,r12d (block)
+4531ed          # xor r13d,r13d (used)
+4531f6          # xor r14d,r14d (capacity)
+# :readword
+e8 1effffff     # call @4unit
+85c0            # test eax,eax
+7447            # jz @1separator
+83f8ff          # cmp eax,-1
+7447            # je @1wordend
+4d39f5          # cmp r13,r14
+722b            # jb @1append
+89c3            # mov ebx,eax
+4f8d743620      # lea r14,[r14+r14+20]
+498d7e0c        # lea rdi,[r14+c] (allow dword store at end)
+e8 44fcffff     # call @4alloc
+488d7808        # lea rdi,[rax+8]
+498d742408      # lea rsi,[r12+8]
+4c89e9          # mov rcx,r13
+f3a4            # rep movsb
+4c89e7          # mov rdi,r12
+4989c4          # mov r12,rax
+e8 6bfcffff     # call @4drop
+89d8            # mov eax,ebx
+# :append
+4389442c08      # mov [r12+r13+8],eax
+49ffc5          # inc r13
+3cf0            # cmp al,f0
+75b6            # jne @1readword
+4983c503        # add r13,3
+ebb0            # jmp @1readword
+# :separator
+4d85ed          # test r13,r13
+74ab            # jz @1readword
+# :wordend
+31db            # xor ebx,ebx
+4d85ed          # test r13,r13
+745c            # jz @1heard
+4b8d7c2d20      # lea rdi,[r13+r13+20]
+e8 01fcffff     # call @4alloc
+498d742408      # lea rsi,[r12+8]
+4a8d142e        # lea rdx,[rsi+r13]
+803ef0          # cmp byte [rsi],f0
+7513            # jne @1decimal
+4889c7          # mov rdi,rax
+e8 b1fdffff     # call @4numeral
+4885c0          # test rax,rax
+0f84 88fbffff   # jz @4badinput
+eb26            # jmp @1accepted
+# :decimal
+31c9            # xor ecx,ecx
+# :decimaldigit
+48ffca          # dec rdx
+0fb63a          # movzx edi,byte [rdx]
+83ef30          # sub edi,'0'
+83ff09          # cmp edi,9
+0f87 72fbffff   # ja @4badinput
+40887c0810      # mov [rax+rcx+10],dil
+48ffc1          # inc rcx
+4839f2          # cmp rdx,rsi
+75e1            # jne @1decimaldigit
+e8 a2fcffff     # call @4trim
+# :accepted
+4889c3          # mov rbx,rax
+4c89e7          # mov rdi,r12
+e8 effbffff     # call @4drop
+# :heard
+4889d8          # mov rax,rbx
+415e 415d 415c 5b # restore r14,r13,r12,rbx
+c3              # ret
+
+# :printnum  Build the word backwards, emitting complete four-byte signs.
+4989f8          # mov r8,rdi
+488b7f08        # mov rdi,[rdi+8]
+48c1e704        # shl rdi,4
+4883c710        # add rdi,10
+e8 90fbffff     # call @4alloc
+50              # push rax
+488d3438        # lea rsi,[rax+rdi]
+4989f1          # mov r9,rsi (end)
+4d8b5008        # mov r10,[r8+8]
+4d85d2          # test r10,r10
+750c            # jnz @1nonzero
+4883ee04        # sub rsi,4
+c706 f09384a4   # mov dword [rsi],zero
+eb6c            # jmp @1sendnum
+# :nonzero
+4531db          # xor r11d,r11d (digit index)
+31ff            # xor edi,edi (decimal place)
+# :formatdigit
+438a441810      # mov al,[r8+r11+10]
+84c0            # test al,al
+7441            # jz @1formore
+0fb6c8          # movzx ecx,al
+83ff05          # cmp edi,5
+750e            # jne @1ordinary
+# :repeat
+4883ee04        # sub rsi,4
+c706 f0938690   # mov dword [rsi],hundred thousand
+e2f4            # loop @1repeat
+eb2b            # jmp @1formore
+# :ordinary
+85ff            # test edi,edi
+7513            # jnz @1emitdigit
+83f901          # cmp ecx,1
+750e            # jne @1emitdigit
+4d85db          # test r11,r11
+7409            # jz @1emitdigit
+498d4301        # lea rax,[r11+1]
+4c39d0          # cmp rax,r10
+7431            # je @1sendnum (implicit leading one)
+# :emitdigit
+8d04ff          # lea eax,[rdi+rdi*8]
+8d4408ff        # lea eax,[rax+rcx-1]
+8b0485 7a024000 # mov eax,[rax*4+table] $4signs
+4883ee04        # sub rsi,4
+8906            # mov [rsi],eax
+# :formore
+49ffc3          # inc r11
+4d39d3          # cmp r11,r10
+7415            # je @1sendnum
+ffc7            # inc edi
+83ff06          # cmp edi,6
+75a7            # jne @1formatdigit
+31ff            # xor edi,edi
+4883ee04        # sub rsi,4
+c706 f09381a8   # mov dword [rsi],million
+eb99            # jmp @1formatdigit
+# :sendnum
+4c89ca          # mov rdx,r9
+4829f2          # sub rdx,rsi
+e8 befaffff     # call @4write
+5f              # pop rdi
+e9 36fbffff     # jmp @4drop
+
+# :enqueue  rbx = rule, rdi = owned due time, rsi = optional borrowed
+# value to print. Stable insertion after ties preserves start and text order.
+4989f9          # mov r9,rdi
+6a28 5f         # push 28; pop rdi
+e8 ebfaffff     # call @4alloc
+4989c0          # mov r8,rax (new event)
+4c894810        # mov [rax+10],r9
+48895818        # mov [rax+18],rbx
+48897020        # mov [rax+20],rsi
+4885f6          # test rsi,rsi
+7403            # jz @1insert
+48ff06          # inc qword [rsi]
+# :insert
+4c8d5510        # lea r10,[rbp+10] (link to examine)
+# :scanqueue
+498b12          # mov rdx,[r10]
+4885d2          # test rdx,rdx
+7414            # jz @1link
+4c89cf          # mov rdi,r9
+488b7210        # mov rsi,[rdx+10]
+e8 14fbffff     # call @4compare
+7206            # jb @1link
+4c8d5208        # lea r10,[rdx+8]
+ebe4            # jmp @1scanqueue
+# :link
+49895008        # mov [r8+8],rdx
+4d8902          # mov [r10],r8
+c3              # ret
+
+# :release  Discard the event in r13 and both its references.
+498b7d10        # mov rdi,[r13+10]
+e8 e3faffff     # call @4drop
+498b7d20        # mov rdi,[r13+20]
+e8 dafaffff     # call @4drop
+4c89ef          # mov rdi,r13
+e9 d2faffff     # jmp @4drop
+
+# :allowed  ZF set if no denial has become false.
+488b7318        # mov rsi,[rbx+18]
+4885f6          # test rsi,rsi (no list for recitation)
+740d            # jz @1allowret
+# :deniedname
+48ad            # lodsq
+4885c0          # test rax,rax
+7406            # jz @1allowret
+80780800        # cmp byte [rax+8],0
+74f3            # je @1deniedname
+# :allowret
+c3              # ret
+
+# :runtime  Poem entry. r12 = current time, r13 = event, rbx = rule.
+e8 a7f9ffff     # call @4init
+498b1f          # mov rbx,[r15] (first recitation)
+498d7f20        # lea rdi,[r15+20] (permanent zero)
+48ff07          # inc qword [rdi]
+31f6            # xor esi,esi
+e8 6fffffff     # call @4enqueue
+# :breath
+488b4510        # mov rax,[rbp+10]
+4885c0          # test rax,rax
+0f84 13faffff   # jz @4ok
+4c8b6010        # mov r12,[rax+10]
+49ff0424        # inc qword [r12]
+4531f6          # xor r14d,r14d (has written this breath)
+498b4718        # mov rax,[r15+18]
+# :forget
+4885c0          # test rax,rax
+7409            # jz @1deliver
+c6400800        # mov byte [rax+8],0
+488b00          # mov rax,[rax]
+ebf2            # jmp @1forget
+# :deliver
+4c8b6d10        # mov r13,[rbp+10]
+4d85ed          # test r13,r13
+0f84 9d000000   # jz @4finishline
+498b7d10        # mov rdi,[r13+10]
+4c89e6          # mov rsi,r12
+e8 7afaffff     # call @4compare
+0f85 8b000000   # jne @4finishline
+498b4508        # mov rax,[r13+8]
+48894510        # mov [rbp+10],rax
+498b5d18        # mov rbx,[r13+18]
+488b7320        # mov rsi,[rbx+20]
+4885f6          # test rsi,rsi
+7437            # jz @1writing
+# :speak
+48ad            # lodsq
+4885c0          # test rax,rax
+7406            # jz @1spoken
+c6400801        # mov byte [rax+8],1
+ebf3            # jmp @1speak
+# :spoken
+48837b1000      # cmp qword [rbx+10],0 (call absent for recitation)
+7558            # jne @1delivered
+488b1b          # mov rbx,[rbx]
+4885db          # test rbx,rbx
+7450            # jz @1delivered
+488b7308        # mov rsi,[rbx+8] (next gap)
+488b36          # mov rsi,[rsi]
+4c89e7          # mov rdi,r12
+e8 4dfaffff     # call @4add
+4889c7          # mov rdi,rax
+31f6            # xor esi,esi
+e8 dcfeffff     # call @4enqueue
+eb35            # jmp @1delivered
+# :writing
+4d85f6          # test r14,r14
+740d            # jz @1firstwrite
+be 7d014000     # mov esi,space $4space
+6a01 5a         # push 1; pop rdx
+e8 80f9ffff     # call @4write
+# :firstwrite
+49ffc6          # inc r14
+488b7328        # mov rsi,[rbx+28]
+4885f6          # test rsi,rsi
+740e            # jz @1writenum
+488b16          # mov rdx,[rsi]
+4883c608        # add rsi,8
+e8 68f9ffff     # call @4write
+eb09            # jmp @1delivered
+# :writenum
+498b7d20        # mov rdi,[r13+20]
+e8 f7fdffff     # call @4printnum
+# :delivered
+e8 eafeffff     # call @4release
+e9 56ffffff     # jmp @4deliver
+# :finishline
+4d85f6          # test r14,r14
+740d            # jz @1cancel
+be 7e014000     # mov esi,LF $4lf
+6a01 5a         # push 1; pop rdx
+e8 41f9ffff     # call @4write
+
+# :cancel  Only events still pending can lose their hearts.
+4c8d7510        # lea r14,[rbp+10]
+# :waiting
+4d8b2e          # mov r13,[r14]
+4d85ed          # test r13,r13
+741f            # jz @1phrases
+498b5d18        # mov rbx,[r13+18]
+e8 d8feffff     # call @4allowed
+740e            # jz @1keep
+498b4508        # mov rax,[r13+8]
+498906          # mov [r14],rax
+e8 b0feffff     # call @4release
+ebdf            # jmp @1waiting
+# :keep
+4d8d7508        # lea r14,[r13+8]
+ebd9            # jmp @1waiting
+
+# :phrases  Update backwards. A proper prefix stores its first time
+# plus its number of gaps. Only the final node stores the silence.
+4d8b7710        # mov r14,[r15+10]
+# :phrase
+4d85f6          # test r14,r14
+7459            # jz @1rules
+4c89f3          # mov rbx,r14
+# :prefix
+4c8b6b08        # mov r13,[rbx+8] (previous node)
+488b4310        # mov rax,[rbx+10]
+80780800        # cmp byte [rax+8],0
+743b            # je @1earlier
+4d85ed          # test r13,r13
+7508            # jnz @1extend
+4c89e0          # mov rax,r12
+48ff00          # inc qword [rax]
+eb21            # jmp @1remember
+# :extend
+498b7518        # mov rsi,[r13+18]
+4885f6          # test rsi,rsi
+7425            # jz @1earlier
+4c39f3          # cmp rbx,r14
+750a            # jne @1partial
+4c89e7          # mov rdi,r12
+e8 8df9ffff     # call @4sub
+eb09            # jmp @1remember
+# :partial
+498d7f20        # lea rdi,[r15+20]
+e8 7df9ffff     # call @4add
+# :remember
+488b7b18        # mov rdi,[rbx+18]
+48894318        # mov [rbx+18],rax
+e8 3ff9ffff     # call @4drop
+# :earlier
+4c89eb          # mov rbx,r13
+4885db          # test rbx,rbx
+75af            # jnz @1prefix
+4d8b36          # mov r14,[r14]
+eba2            # jmp @1phrase
+
+# :rules  Start weighings in text order. Check the written phrase
+# before consuming any input; snapshot values before the next breath.
+498b5f08        # mov rbx,[r15+8]
+# :rule
+4885db          # test rbx,rbx
+0f84 7b000000   # jz @4advance
+488b7310        # mov rsi,[rbx+10]
+# :callname
+48ad            # lodsq
+4885c0          # test rax,rax
+7408            # jz @1called
+80780800        # cmp byte [rax+8],0
+7462            # je @1nextrule
+ebf1            # jmp @1callname
+# :called
+e8 3bfeffff     # call @4allowed
+7559            # jnz @1nextrule
+4c8b7330        # mov r14,[rbx+30]
+4d85f6          # test r14,r14
+7408            # jz @1heart
+4d8b36          # mov r14,[r14]
+4d85f6          # test r14,r14
+7448            # jz @1nextrule
+# :heart
+488b4308        # mov rax,[rbx+8]
+4885c0          # test rax,rax
+740d            # jz @1listen
+488b00          # mov rax,[rax]
+4885c0          # test rax,rax
+7437            # jz @1nextrule
+48ff00          # inc qword [rax]
+eb0a            # jmp @1start
+# :listen
+e8 28fcffff     # call @4hear
+4885c0          # test rax,rax
+7428            # jz @1nextrule
+# :start
+4989c5          # mov r13,rax (owned gap)
+4d85f6          # test r14,r14
+4c0f44f0        # cmovz r14,rax
+4889c6          # mov rsi,rax
+4c89e7          # mov rdi,r12
+e8 f6f8ffff     # call @4add
+4889c7          # mov rdi,rax
+4c89f6          # mov rsi,r14
+e8 84fdffff     # call @4enqueue
+4c89ef          # mov rdi,r13
+e8 b2f8ffff     # call @4drop
+# :nextrule
+488b1b          # mov rbx,[rbx]
+e9 7cffffff     # jmp @4rule
+# :advance
+4c89e7          # mov rdi,r12
+e8 a2f8ffff     # call @4drop
+e9 f8fdffff     # jmp @4breath
+000000000000    # align root record to eight bytes
+
+# :compiler  End of the runtime; the poem's data starts at this offset.
+e8 83f7ffff     # call @4init
+bf 00000060     # mov edi,60000000 (base of output image)
+48897d10        # mov [rbp+10],rdi (output cursor)
+48897d18        # mov [rbp+18],rdi (mapped end)
+bf 60090000     # mov edi,960 (prefix and root record)
+e8 98000000     # call @4emit
+4889c7          # mov rdi,rax
+be 00004000     # mov esi,400000
+b9 28090000     # mov ecx,prefix length =4compiler
+f3a4            # rep movsb
+49ff4720        # inc qword [r15+20] (zero refs)
+498d4720        # lea rax,[r15+20]
+49894730        # mov [r15+30],rax (default gap)
+498d4708        # lea rax,[r15+8]
+48894568        # mov [rbp+68],rax (rule tail link)
+488b4500        # mov rax,[rbp]
+48894530        # mov [rbp+30],rax (next line)
+# :readsource
+bf 00000100     # mov edi,10000
+e8 68f7ffff     # call @4grow
+4889c6          # mov rsi,rax
+89fa            # mov edx,edi
+31ff            # xor edi,edi
+31c0            # xor eax,eax
+0f05            # syscall (read)
+4885c0          # test rax,rax
+0f88 84f7ffff   # js @4ioerr
+488d1406        # lea rdx,[rsi+rax]
+48895500        # mov [rbp],rdx
+4885c0          # test rax,rax
+75d5            # jnz @1readsource
+48895520        # mov [rbp+20],rdx (source end)
+4883c20f        # add rdx,f (spare bytes for last sign and alignment)
+4883e2f8        # and rdx,-8
+48895500        # mov [rbp],rdx
+48895538        # mov [rbp+38],rdx (first token)
+4531e4          # xor r12d,r12d
+# :line
+49ffc4          # inc r12 (line number)
+4c8b6d30        # mov r13,[rbp+30]
+4c3b6d20        # cmp r13,[rbp+20]
+0f84 35060000   # je @4eof
+4c896d28        # mov [rbp+28],r13 (line start)
+4c8b7500        # mov r14,[rbp] (first token of line)
+e8 e4010000     # call @4lex
+e8 8e030000     # call @4parse
+41803e00        # cmp byte [r14],0 (line end)
+7568            # jne @1syntax
+ebd5            # jmp @1line
+
+# :emit  Allocate rdi zero bytes in the image, rounded to eight.
+# Mapping at the target addresses makes links final as soon as written.
+488b4510        # mov rax,[rbp+10]
+488d7c3807      # lea rdi,[rax+rdi+7]
+4883e7f8        # and rdi,-8
+48897d10        # mov [rbp+10],rdi
+483b7d18        # cmp rdi,[rbp+18]
+764e            # jbe @1mapped
+50 56 52 51 4150 4151 4152 # save rax,rsi,rdx,rcx,r8,r9,r10
+4881c7 ffff0000 # add rdi,ffff
+4881e7 0000ffff # and rdi,-10000
+488b7518        # mov rsi,[rbp+18]
+48897d18        # mov [rbp+18],rdi
+4887fe          # xchg rdi,rsi
+4829fe          # sub rsi,rdi
+6a03 5a         # push 3; pop rdx (RW)
+41ba 22001000   # mov r10d,PRIVATE | ANONYMOUS | FIXED_NOREPLACE
+4983c8ff        # or r8,-1
+4531c9          # xor r9d,r9d
+6a09 58         # push 9; pop rax
+0f05            # syscall (mmap)
+4839f8          # cmp rax,rdi
+0f85 e4f6ffff   # jne @4oom
+415a 4159 4158 59 5a 5e 58 # restore r10,r9,r8,rcx,rdx,rsi,rax
+# :mapped
+c3              # ret
+
+# :syntax  Report current token position, even when it is the line end.
+498b4608        # mov rax,[r14+8]
+eb13            # jmp @1invalid
+# :badchar
+4c89e8          # mov rax,r13
+482b4528        # sub rax,[rbp+28]
+48c1e802        # shr rax,2
+48ffc0          # inc rax
+eb03            # jmp @1invalid
+# :firstcolumn
+6a01 58         # push 1; pop rax
+# :invalid  r12:rax. Prepend both decimal fields to the message.
+488d7570        # lea rsi,[rbp+70]
+e8 2a000000     # call @4position
+48ffce          # dec rsi
+c6063a          # mov byte [rsi],':'
+4c89e0          # mov rax,r12
+e8 1c000000     # call @4position
+488d5570        # lea rdx,[rbp+70]
+4829f2          # sub rdx,rsi
+6a02 5f         # push 2; pop rdi
+6a01 58         # push 1; pop rax
+0f05            # syscall (write)
+be a40a4000     # mov esi,message $4invalidtext
+6a0e 5a         # push 14; pop rdx
+e9 9ff6ffff     # jmp @4fatal
+# :position
+6a0a 59         # push 10; pop rcx
+# :posdigit
+31d2            # xor edx,edx
+48f7f1          # div rcx
+80c230          # add dl,'0'
+48ffce          # dec rsi
+8816            # mov [rsi],dl
+4885c0          # test rax,rax
+75ee            # jnz @1posdigit
+c3              # ret
+# :invalidtext
+20696e76616c696420706f656d0a # " invalid poem\n"
+
+# :words  One-byte sign count, then UTF-8. Token IDs are table order.
+19 f0938693 f09382a7 f0938f8f f093908d f0938691 # 1 title
+   f0938f8f f0938bb4 f0938aaa f093828b f0938f8f
+   f09382bb f093828b f09385b1 f0938bb4 f093908d
+   f0938f8f f0938997 f0938896 f0938f8f f0939099
+   f093829d f0938f8f f0938fad f09381a6 f09381a6
+05 f0938693 f09382a7 f0938c83 f093878b f0938896 # 2 recitation
+01 f09384a3 # 3 heart
+01 f0938684 # 4 feather
+03 f0938ebc f093828b f0938081 # 5 silence
+01 f0938896 # 6 of
+04 f0938494 f0938593 f0938896 f0938080 # 7 heard
+03 f0938e9b f0938896 f093829d # 8 with
+04 f093829c f0938693 f09382a7 f0938080 # 9 denial
+02 f0938f9e f093819f # 10 write
+03 f093828b f0938693 f09382a7 # 11 saying
+09 f093878b f09385b1 f0938080 f0938382 f0938ea1 # 12 purity
+   f09385b1 f093878b f0938a97 f0938fbd
+00
+
+# :lex  Validate all characters first, then form tokens. r13 = source
+# cursor, rbx = end excluding LF or CRLF. r14 stays on the first token.
+488b5d20        # mov rbx,[rbp+20]
+4889d9          # mov rcx,rbx
+4c29e9          # sub rcx,r13
+4c89ef          # mov rdi,r13
+b00a            # mov al,LF
+f2ae            # repne scasb
+48897d30        # mov [rbp+30],rdi (next line)
+7512            # jne @1checkline
+488d5fff        # lea rbx,[rdi-1]
+4c39eb          # cmp rbx,r13
+7409            # je @1checkline
+807bff0d        # cmp byte [rbx-1],CR
+7503            # jne @1checkline
+48ffcb          # dec rbx
+# :checkline
+4939dd          # cmp r13,rbx
+742b            # je @1checked
+418b4500        # mov eax,[r13]
+0fc8            # bswap eax
+89c2            # mov edx,eax
+81e2 c0c0ffff   # and edx,ffffc0c0
+81fa 808093f0   # cmp edx,f0938080 (first two and continuation bits)
+0f85 4dfeffff   # jne @4badchar
+3d af9093f0     # cmp eax,f09390af (U+1342F)
+0f87 42feffff   # ja @4badchar
+4983c504        # add r13,4
+ebd0            # jmp @1checkline
+# :checked
+4c8b6d28        # mov r13,[rbp+28]
+# :token  Token = kind, column, start, end, intern link, name ID.
+6a30 5f         # push 30; pop rdi
+e8 c9f4ffff     # call @4grow
+4989c0          # mov r8,rax
+4c896810        # mov [rax+10],r13
+4c89e9          # mov rcx,r13
+482b4d28        # sub rcx,[rbp+28]
+48c1e902        # shr rcx,2
+48ffc1          # inc rcx
+48894808        # mov [rax+8],rcx
+4939dd          # cmp r13,rbx
+0f84 92000000   # je @4lineend
+418b4500        # mov eax,[r13]
+3d f0938db9     # cmp eax,cartouche open
+0f84 87000000   # je @4cartouche
+e8 ecf6ffff     # call @4lookup
+745b            # je @1numbers
+ba b20a4000     # mov edx,word table $4words
+4531c9          # xor r9d,r9d
+# :tryword
+0fb60a          # movzx ecx,byte [rdx]
+e344            # jrcxz @1unknown
+41ffc1          # inc r9d
+488d7a01        # lea rdi,[rdx+1]
+488d148f        # lea rdx,[rdi+rcx*4]
+4c89ee          # mov rsi,r13
+488d048e        # lea rax,[rsi+rcx*4]
+4839d8          # cmp rax,rbx
+77e4            # ja @1tryword
+f3a7            # repe cmpsd
+75e0            # jne @1tryword
+4989f5          # mov r13,rsi
+458908          # mov [r8],r9d
+4183f90b        # cmp r9d,11 (saying)
+753f            # jne @1tokenend
+4939dd          # cmp r13,rbx
+743a            # je @1tokenend
+6a30 5f         # push 30; pop rdi
+e8 50f4ffff     # call @4grow
+c6000f          # mov byte [rax],15 (literal)
+4c896810        # mov [rax+10],r13
+48895818        # mov [rax+18],rbx
+4989dd          # mov r13,rbx
+eb22            # jmp @1tokenend
+# :unknown
+41c60010        # mov byte [r8],16
+4983c504        # add r13,4
+eb18            # jmp @1tokenend
+# :numbers
+41c6000e        # mov byte [r8],14
+# :morenumbers
+4983c504        # add r13,4
+4939dd          # cmp r13,rbx
+740b            # je @1tokenend
+418b4500        # mov eax,[r13]
+e8 79f6ffff     # call @4lookup
+74ec            # je @1morenumbers
+# :tokenend
+4d896818        # mov [r8+18],r13
+e9 44ffffff     # jmp @4token
+# :lineend
+c60000          # mov byte [rax],0
+c3              # ret
+
+# :cartouche  Compare complete slices, including both delimiters.
+41c6000d        # mov byte [r8],13
+# :insidename
+4983c504        # add r13,4
+4939dd          # cmp r13,rbx
+747c            # je @1badname
+418b4500        # mov eax,[r13]
+3d f0938db9     # cmp eax,open
+0f84 5cfdffff   # je @4badchar (nested)
+3d f0938dba     # cmp eax,close
+75e1            # jne @1insidename
+4983c504        # add r13,4
+4d89e9          # mov r9,r13
+4d2b4810        # sub r9,[r8+10]
+4983f908        # cmp r9,8
+7455            # je @1badname (empty)
+488b5540        # mov rdx,[rbp+40]
+# :intern
+4885d2          # test rdx,rdx
+7424            # jz @1newname
+488b7a10        # mov rdi,[rdx+10]
+488b4a18        # mov rcx,[rdx+18]
+4829f9          # sub rcx,rdi
+4c39c9          # cmp rcx,r9
+7508            # jne @1othername
+498b7010        # mov rsi,[r8+10]
+f3a6            # repe cmpsb
+7406            # je @1known
+# :othername
+488b5220        # mov rdx,[rdx+20]
+ebdd            # jmp @1intern
+# :known
+488b4228        # mov rax,[rdx+28]
+eb1f            # jmp @1nameid
+# :newname
+488b4540        # mov rax,[rbp+40]
+49894020        # mov [r8+20],rax
+4c894540        # mov [rbp+40],r8
+6a10 5f         # push 10; pop rdi
+e8 97fcffff     # call @4emit
+498b5718        # mov rdx,[r15+18]
+488910          # mov [rax],rdx
+49894718        # mov [r15+18],rax
+# :nameid
+49894028        # mov [r8+28],rax
+e9 6affffff     # jmp @4tokenend
+# :badname
+498b4008        # mov rax,[r8+8]
+e9 f9fcffff     # jmp @4invalid
+
+# :parse  Consume one line at r14. The caller requires line end on return.
+807d4800        # cmp byte [rbp+48],0 (already declared)
+0f85 d6fcffff   # jne @4syntax
+418a06          # mov al,[r14]
+4983fc01        # cmp r12,1
+7507            # jne @1body
+b001            # mov al,title
+e9 8b010000     # jmp @4require
+# :body
+84c0            # test al,al
+7430            # jz @1blank
+49833f00        # cmp qword [r15],0
+0f84 86000000   # je @4recite
+3c03            # cmp al,heart
+743e            # je @1lay
+3c04            # cmp al,feather
+0f84 be000000   # je @4feather
+3c0c            # cmp al,purity
+0f85 a4fcffff   # jne @4syntax
+4983c630        # add r14,30
+41803e00        # cmp byte [r14],0
+0f85 96fcffff   # jne @4syntax
+c6454801        # mov byte [rbp+48],1
+# :blank
+e8 07000000     # call @4stanza
+31c0            # xor eax,eax
+48894550        # mov [rbp+50],rax (no heart)
+c3              # ret
+# :stanza
+807d5800        # cmp byte [rbp+58],0 (needs a feather)
+7409            # je @1complete
+4c8b6550        # mov r12,[rbp+50]
+e9 8dfcffff     # jmp @4firstcolumn
+# :complete
+c3              # ret
+# :lay
+e8 ebffffff     # call @4stanza
+4c896550        # mov [rbp+50],r12
+c6455801        # mov byte [rbp+58],1
+4983c630        # add r14,30
+b005            # mov al,silence
+e8 23010000     # call @4require
+41803e07        # cmp byte [r14],heard
+7508            # jne @1of
+4983c630        # add r14,30
+31c0            # xor eax,eax (null heart reads input)
+eb19            # jmp @1laid
+# :of
+b006            # mov al,of
+e8 0e010000     # call @4require
+41803e0e        # cmp byte [r14],numeral
+7507            # jne @1measured
+e8 a9010000     # call @4constant
+eb05            # jmp @1laid
+# :measured
+e8 59010000     # call @4makephrase
+# :laid
+48894560        # mov [rbp+60],rax
+c3              # ret
+
+# :recite  Each chord becomes a rule with no call. Link in text order.
+b002            # mov al,recitation
+e8 f0000000     # call @4require
+4d89fd          # mov r13,r15 (tail link)
+# :recnext
+6a38 5f         # push 38; pop rdi
+e8 bafbffff     # call @4emit
+49894500        # mov [r13],rax
+4889c3          # mov rbx,rax
+498d4730        # lea rax,[r15+30] (zero)
+4d39fd          # cmp r13,r15 (first chord)
+740b            # je @1gap
+41803e0e        # cmp byte [r14],numeral
+7505            # jne @1gap
+e8 70010000     # call @4constant
+# :gap
+48894308        # mov [rbx+8],rax
+e8 cf000000     # call @4saychord
+48894320        # mov [rbx+20],rax
+4989dd          # mov r13,rbx
+41803e00        # cmp byte [r14],0
+75c7            # jne @1recnext
+c3              # ret
+
+# :feather
+48837d5000      # cmp qword [rbp+50],0
+0f84 e3fbffff   # je @4syntax
+c6455800        # mov byte [rbp+58],0
+4983c630        # add r14,30
+b005            # mov al,silence
+e8 99000000     # call @4require
+b006            # mov al,of
+e8 92000000     # call @4require
+6a38 5f         # push 38; pop rdi
+e8 5ffbffff     # call @4emit
+4889c3          # mov rbx,rax
+488b4568        # mov rax,[rbp+68]
+488918          # mov [rax],rbx
+48895d68        # mov [rbp+68],rbx
+488b4560        # mov rax,[rbp+60]
+48894308        # mov [rbx+8],rax
+e8 83000000     # call @4chord
+48894310        # mov [rbx+10],rax
+e8 87000000     # call @4denials
+48894318        # mov [rbx+18],rax
+41803e0a        # cmp byte [r14],write
+740a            # je @1answer
+e8 65000000     # call @4saychord
+48894320        # mov [rbx+20],rax
+c3              # ret
+# :answer
+4983c630        # add r14,30
+41803e05        # cmp byte [r14],silence
+7518            # jne @1saying
+4983c630        # add r14,30
+41803e06        # cmp byte [r14],of
+750d            # jne @1silence
+4983c630        # add r14,30
+e8 92000000     # call @4makephrase
+48894330        # mov [rbx+30],rax
+# :silence
+c3              # ret
+# :saying
+b00b            # mov al,saying
+e8 29000000     # call @4require
+b00f            # mov al,literal
+e8 22000000     # call @4require
+498b76e0        # mov rsi,[r14-20]
+498b4ee8        # mov rcx,[r14-18]
+4829f1          # sub rcx,rsi
+488d7908        # lea rdi,[rcx+8]
+e8 e3faffff     # call @4emit
+48894328        # mov [rbx+28],rax
+488908          # mov [rax],rcx
+488d7808        # lea rdi,[rax+8]
+f3a4            # rep movsb
+c3              # ret
+
+# :require
+413806          # cmp [r14],al
+0f85 32fbffff   # jne @4syntax
+4983c630        # add r14,30
+c3              # ret
+
+# :saychord
+6a01 4159       # push 1; pop r9 (mark spoken)
+eb03            # jmp @1chordstart
+# :chord
+4531c9          # xor r9d,r9d
+# :chordstart
+6a08 415a       # push 8; pop r10 (with)
+4c8b4510        # mov r8,[rbp+10]
+eb14            # jmp @1listname
+# :denials
+4531c9          # xor r9d,r9d
+6a09 415a       # push 9; pop r10 (denial)
+4c8b4510        # mov r8,[rbp+10]
+# :separatorword
+453816          # cmp [r14],r10b
+7520            # jne @1listend
+4983c630        # add r14,30
+# :listname
+b00d            # mov al,name
+e8 c4ffffff     # call @4require
+6a08 5f         # push 8; pop rdi
+e8 91faffff     # call @4emit
+498b56f8        # mov rdx,[r14-8] (interned name)
+488910          # mov [rax],rdx
+44084a08        # or [rdx+8],r9b
+ebdb            # jmp @1separatorword
+# :listend
+6a08 5f         # push 8; pop rdi (null terminator)
+e8 7cfaffff     # call @4emit
+4c89c0          # mov rax,r8
+c3              # ret
+
+# :makephrase  Check both names before advancing. Prefixes point back.
+41803e0d        # cmp byte [r14],name
+0f85 d4faffff   # jne @4syntax
+41807e300d      # cmp byte [r14+30],name
+0f85 c9faffff   # jne @4syntax
+4531c0          # xor r8d,r8d
+# :phrasename
+6a20 5f         # push 20; pop rdi
+e8 58faffff     # call @4emit
+4c894008        # mov [rax+8],r8
+498b5628        # mov rdx,[r14+28]
+48895010        # mov [rax+10],rdx
+4989c0          # mov r8,rax
+4983c630        # add r14,30
+41803e0d        # cmp byte [r14],name
+74df            # je @1phrasename
+498b5710        # mov rdx,[r15+10]
+488910          # mov [rax],rdx
+49894710        # mov [r15+10],rax
+4883c018        # add rax,18 (address of value slot)
+c3              # ret
+
+# :constant  Emit a value slot and its immutable number. Shrink back
+# to the used length after normalizing the high digits.
+498b7610        # mov rsi,[r14+10]
+498b5618        # mov rdx,[r14+18]
+4889d7          # mov rdi,rdx
+4829f7          # sub rdi,rsi
+488d7c3f20      # lea rdi,[rdi+rdi+20]
+e8 17faffff     # call @4emit
+488d7808        # lea rdi,[rax+8]
+488938          # mov [rax],rdi
+48ff07          # inc qword [rdi]
+e8 71f3ffff     # call @4numeral
+4885c0          # test rax,rax
+0f84 65faffff   # jz @4syntax
+488b5008        # mov rdx,[rax+8]
+488d541017      # lea rdx,[rax+rdx+17]
+4883e2f8        # and rdx,-8
+48895510        # mov [rbp+10],rdx
+4883e808        # sub rax,8
+4983c630        # add r14,30
+c3              # ret
+
+# :eof  The declaration can only follow a recitation and title.
+e8 c0fdffff     # call @4stanza
+807d4800        # cmp byte [rbp+48],0
+0f84 52faffff   # je @4firstcolumn
+4c8b7538        # mov r14,[rbp+38]
+4531e4          # xor r12d,r12d
+# :validate  Resolve forward references in source order. At a feather,
+# check all its denials against the call before checking any names.
+49ffc4          # inc r12
+41803e04        # cmp byte [r14],feather
+753d            # jne @1references
+498d96 90000000 # lea rdx,[r14+90] (first name after three words)
+# :finddenial
+803a00          # cmp byte [rdx],0
+7431            # je @1references
+803a09          # cmp byte [rdx],denial
+7406            # je @1conflicts
+4883c230        # add rdx,30
+ebf0            # jmp @1finddenial
+# :conflicts
+4889d3          # mov rbx,rdx (first denial)
+# :conflict
+488b4258        # mov rax,[rdx+58] (denied name ID)
+498db6 90000000 # lea rsi,[r14+90]
+# :against
+48394628        # cmp [rsi+28],rax
+7437            # je @1contradiction
+4883c660        # add rsi,60 (skip with)
+4839de          # cmp rsi,rbx
+72f1            # jb @1against
+4883c260        # add rdx,60 (next possible denial)
+803a09          # cmp byte [rdx],denial
+74dd            # je @1conflict
+# :references
+418a06          # mov al,[r14]
+3c0d            # cmp al,name
+750e            # jne @1validated
+498b5628        # mov rdx,[r14+28]
+807a0800        # cmp byte [rdx+8],0
+0f84 daf9ffff   # je @4syntax
+# :validated
+4983c630        # add r14,30
+84c0            # test al,al
+75e3            # jnz @1references
+4c3b7500        # cmp r14,[rbp]
+7597            # jne @1validate
+eb09            # jmp @1image
+# :contradiction
+488b4238        # mov rax,[rdx+38] (column of denied name)
+e9 daf9ffff     # jmp @4invalid
+
+# :image  Finalize ELF only after the whole source has passed.
+be 00000060     # mov esi,60000000
+c74618 04074000 # mov dword [rsi+18],entry $4runtime
+b8 28090000     # mov eax,prefix size =4compiler
+48894660        # mov [rsi+60],rax (RX file size)
+48894668        # mov [rsi+68],rax (RX memory size)
+c6467801        # mov byte [rsi+78],1 (second PT_LOAD)
+488b5510        # mov rdx,[rbp+10]
+4889d0          # mov rax,rdx
+4c29f8          # sub rax,r15
+488986 98000000 # mov [rsi+98],rax (RW file size)
+488986 a0000000 # mov [rsi+a0],rax (RW memory size)
+4829f2          # sub rdx,rsi
+e8 83f0ffff     # call @4write
+e9 77f0ffff     # jmp @4ok
+# :end
