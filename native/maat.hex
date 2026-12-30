@@ -289,28 +289,31 @@ e9 70feffff     # jmp @4trim
 31c0            # xor eax,eax
 c3              # ret
 
-# :getbyte  Buffered stdin. Return -1 at EOF.
-488b4518        # mov rax,[rbp+18]
-483b4520        # cmp rax,[rbp+20]
-752f            # jne @1buffered
+# :getbyte  Below end: buffered. Equal: refill. All ones: permanent EOF.
+488b7518        # mov rsi,[rbp+18] (cursor)
+483b7520        # cmp rsi,[rbp+20] (end)
+722c            # jb @1buffered
+771f            # ja @1inputeof
 31c0            # xor eax,eax
 31ff            # xor edi,edi
 488db5 00030000 # lea rsi,[rbp+300]
-ba 00010000     # mov edx,256
+99              # cdq (eax is zero, so clear edx)
+b601            # mov dh,1 (edx = 256)
 0f05            # syscall (read)
-4885c0          # test rax,rax
-0f88 f2fcffff   # js @4ioerr
-7504            # jnz @1refill
+85c0            # test eax,eax (at most 256 bytes or negative errno)
+0f88 f3fcffff   # js @4ioerr
+7509            # jnz @1refill
+48834d18ff      # or qword [rbp+18],-1 (all later listeners see EOF)
+# :inputeof
 83c8ff          # or eax,-1
 c3              # ret
 # :refill
 4801f0          # add rax,rsi
 48894520        # mov [rbp+20],rax
-4889f0          # mov rax,rsi
-48894518        # mov [rbp+18],rax
 # :buffered
-48ff4518        # inc qword [rbp+18]
-0fb600          # movzx eax,byte [rax]
+0fb606          # movzx eax,byte [rsi]
+48ffc6          # inc rsi
+48897518        # mov [rbp+18],rsi
 c3              # ret
 
 # :unit  Return one decimal digit or UTF-8 word, 0 for Unicode whitespace.
