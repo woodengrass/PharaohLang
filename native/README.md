@@ -69,6 +69,16 @@ Times and silences grow with available memory. Runtime blocks are reused
 by size. The compiler keeps the source and tokens in memory and maps the
 output at its target addresses. Failed `brk` or `mmap` requests report
 `out of memory` and exit with status 1. As with any Linux process, the
-kernel can also terminate it under memory pressure. Name lookup and queue
-insertion are linear scans. `go test ./native` compares the example
-executables with Go on Linux amd64.
+kernel can also terminate it under memory pressure.
+
+Use blocking standard input and output. On a temporarily empty nonblocking
+input pipe or a full nonblocking output pipe, the native program reports
+`I/O error` while Go waits. A closed standard descriptor also gives
+`I/O error` in the native program; Go exits with status 0.
+
+Name lookup and event insertion use linear scans, so repeated operations
+can take quadratic time. In review measurements, compiling 20,000 distinct
+names took about 0.65 s (Go: 8 ms), and running 20,000 staggered pending
+answers took about 1.25 s (Go: 20 ms).
+
+`go test ./native` compares the example executables with Go on Linux amd64.
