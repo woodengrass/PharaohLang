@@ -237,36 +237,38 @@ c3              # ret
 # :groups
 4d8d5010        # lea r10,[r8+10]
 # :group
-49c702 00000000 # mov qword [r10],0 (two spare bytes)
+31c0            # xor eax,eax
+498902          # mov [r10],rax (two spare bytes)
 4531db          # xor r11d,r11d (minimum place)
 # :eachsign
 4983e904        # sub r9,4
 418b01          # mov eax,[r9]
-e8 aeffffff     # call @4lookup
-7569            # jne @1notnum
+e8 b0ffffff     # call @4lookup
+756b            # jne @1notnum
 6a2f 58         # push 47; pop rax
 29c8            # sub eax,ecx
 83f82e          # cmp eax,46
-7440            # je @1million
-775d            # ja @1notnum (zero among others)
+7442            # je @1million
+775f            # ja @1notnum (zero among others)
 83f82d          # cmp eax,45
-7418            # je @1hundred
+7417            # je @1hundred
 31d2            # xor edx,edx
-6a09 59         # push 9; pop rcx
+b109            # mov cl,9 (lookup leaves ecx below 48)
 f7f1            # div ecx
 4439d8          # cmp eax,r11d
-724c            # jb @1notnum
+724f            # jb @1notnum
 448d5801        # lea r11d,[rax+1]
 fec2            # inc dl
 41881402        # mov [r10+rax],dl
-eb0b            # jmp @1nextsign
+eb0e            # jmp @1nextsign
 # :hundred
+41b305          # mov r11b,5 (only more hundred thousands may precede)
 41fe4205        # inc byte [r10+5]
 41807a0509      # cmp byte [r10+5],9
 7735            # ja @1notnum
 # :nextsign
 4939f1          # cmp r9,rsi
-75b9            # jne @1eachsign
+75b7            # jne @1eachsign
 498d4010        # lea rax,[r8+10]
 4939c2          # cmp r10,rax
 7418            # je @1numdone

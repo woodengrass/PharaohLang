@@ -38,6 +38,7 @@ func TestNativeExamples(t *testing.T) {
 		{"primes/𓈗", "60"},
 		{"temple-offerings/𓊵", "5 1 4 9 0 7"},
 		{"sorting/𓍝", "4 0 4 2 7"},
+		{"sorting/𓍝", "𓏺𓆐"}, // ones before hundred thousands
 	} {
 		t.Run(example.file, func(t *testing.T) {
 			text, err := os.ReadFile("../examples/𓉐/" + example.file + ".maat")
@@ -49,8 +50,10 @@ func TestNativeExamples(t *testing.T) {
 				t.Fatal(err)
 			}
 			var want bytes.Buffer
-			if err := maat.Interpret(program, strings.NewReader(example.input), &want); err != nil {
-				t.Fatal(err)
+			wantErr := maat.Interpret(program, strings.NewReader(example.input), &want)
+			wantExit := 0
+			if wantErr != nil {
+				wantExit = 1
 			}
 			compile := exec.Command(compiler)
 			compile.Stdin = bytes.NewReader(text)
@@ -65,10 +68,9 @@ func TestNativeExamples(t *testing.T) {
 			}
 			run := exec.Command(poem)
 			run.Stdin = strings.NewReader(example.input)
-			run.Stderr = os.Stderr
 			got, err := run.Output()
-			if err != nil || !bytes.Equal(got, want.Bytes()) {
-				t.Fatalf("native: %q (%v), Go: %q", got, err, want.Bytes())
+			if run.ProcessState == nil || run.ProcessState.ExitCode() != wantExit || !bytes.Equal(got, want.Bytes()) {
+				t.Fatalf("input %q: native %q (%v), Go %q (%v)", example.input, got, err, want.Bytes(), wantErr)
 			}
 		})
 	}
